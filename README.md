@@ -1,6 +1,6 @@
 # Poggio a’ Monti
 
-Next.js 14 (App Router) + MongoDB (Mongoose).
+Next.js 16 (App Router) + MongoDB (Mongoose).
 
     npm install
     npm run dev          # works right away on the sample data in data/products.mjs
@@ -9,3 +9,17 @@ With MongoDB: copy `.env.example` to `.env.local`, set `MONGODB_URI`, then `npm 
 
 Done: home, story, shop (filters), product page (size picker), cart (saved in the browser), activities, contacts, `GET /api/products`.
 Next: checkout with Stripe (prices re-checked on the server), orders, emails, admin, IT/EN.
+
+## Deploy on Cloudflare (Workers, via OpenNext)
+
+    npm run preview     # build + run locally in the Workers runtime (put MONGODB_URI in .dev.vars)
+    npm run deploy      # build + publish (first time: `npx wrangler login`)
+
+Automatic deploys: `.github/workflows/deploy.yml` publishes on every push to `main`.
+Add the repo secrets `CLOUDFLARE_API_TOKEN` (template "Edit Cloudflare Workers") and `CLOUDFLARE_ACCOUNT_ID`.
+Set the database secret once: `npx wrangler secret put MONGODB_URI`.
+Alternative without GitHub Actions: Cloudflare dashboard > Workers Builds, build command
+`npx opennextjs-cloudflare build`, deploy command `npx wrangler deploy`.
+
+Note: the MongoDB driver is not officially supported on Workers. Test with your Atlas URI on a
+preview deploy before going live. Without MONGODB_URI the site runs on the sample data.

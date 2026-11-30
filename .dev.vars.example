@@ -1,0 +1,2 @@
+# Local secrets for `npm run preview` (never commit)
+MONGODB_URI=

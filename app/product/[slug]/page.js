@@ -4,11 +4,13 @@ import { getProduct } from '@/lib/products';
 import Buy from './Buy';
 export const dynamic = 'force-dynamic';
 export async function generateMetadata({ params }) {
-  const p = await getProduct(params.slug);
+  const { slug } = await params;
+  const p = await getProduct(slug);
   return { title: p ? `${p.name} – Poggio a’ Monti` : 'Not found' };
 }
 export default async function ProductPage({ params }) {
-  const p = await getProduct(params.slug);
+  const { slug } = await params;
+  const p = await getProduct(slug);
   if (!p) notFound();
   return (
     <section className="wrap">
