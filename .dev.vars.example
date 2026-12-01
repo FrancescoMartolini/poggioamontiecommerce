@@ -1,2 +1,10 @@
 # Local secrets for `npm run preview` (never commit)
 MONGODB_URI=
+
+# Stripe (Dashboard > Developers)
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+# Optional
+SITE_URL=
+SHIPPING_FLAT_CENTS=
+SHIP_COUNTRIES=IT,DE,FR,AT,ES,NL,BE

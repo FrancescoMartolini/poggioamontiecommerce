@@ -10,7 +10,8 @@ export default function CartProvider({ children }) {
   useEffect(() => { if (ready) localStorage.setItem('pam-cart', JSON.stringify(items)); }, [items, ready]);
   const add = (it, qty = 1) => setItems((c) => c.some((x) => key(x) === key(it)) ? c.map((x) => key(x) === key(it) ? { ...x, qty: x.qty + qty } : x) : [...c, { ...it, qty }]);
   const setQty = (it, qty) => setItems((c) => qty < 1 ? c.filter((x) => key(x) !== key(it)) : c.map((x) => key(x) === key(it) ? { ...x, qty } : x));
+  const clear = () => setItems([]);
   const count = items.reduce((a, i) => a + i.qty, 0);
   const subtotal = items.reduce((a, i) => a + i.qty * i.price, 0);
-  return <Ctx.Provider value={{ items, add, setQty, count, subtotal }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ items, add, setQty, clear, count, subtotal }}>{children}</Ctx.Provider>;
 }

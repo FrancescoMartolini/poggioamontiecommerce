@@ -1,9 +1,21 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useCart } from '@/components/CartProvider';
 import { eur } from '@/lib/format';
 export default function Cart() {
   const { items, setQty, subtotal } = useCart();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  async function pay() {
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: items.map(({ slug, label, qty }) => ({ slug, label, qty })) }) });
+      const d = await r.json();
+      if (!r.ok || !d.url) throw new Error(d.error || 'Something went wrong.');
+      location.href = d.url;
+    } catch (e) { setErr(e.message); setBusy(false); }
+  }
   return (
     <section className="wrap">
       <h1 className="serif big">Your cart</h1>
@@ -22,7 +34,9 @@ export default function Cart() {
             <h2 className="serif">Order summary</h2>
             <div className="split"><span>Subtotal</span><span className="price">{eur(subtotal)}</span></div>
             <div className="split"><span>Shipping</span><span className="sm">calculated for your order</span></div>
-            <button className="btn full" disabled title="Checkout comes in the next step">Proceed to checkout</button>
+            <button className="btn full" disabled={busy} onClick={pay}>{busy ? 'Redirecting…' : 'Proceed to checkout'}</button>
+            <p className="sm">By continuing you confirm that you are 18 or older.</p>
+            {err && <p className="sm" role="alert" style={{ color: '#8A2B1B' }}>{err}</p>}
           </aside>
         </div>
       )}
