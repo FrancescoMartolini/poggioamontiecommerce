@@ -35,3 +35,19 @@ preview deploy before going live. Without MONGODB_URI the site runs on the sampl
 
 Local test: `stripe listen --forward-to localhost:3000/api/webhooks/stripe` and use the test card 4242 4242 4242 4242.
 Shipping: set `SHIPPING_FLAT_CENTS` for a flat fee, otherwise the farm confirms the cost after the order.
+
+## Admin, languages, legal
+
+- `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs `MONGODB_URI`.
+- Languages: EN/IT, chosen with the EN/IT button (cookie `lang`). UI texts live in `lib/dict.js`. Product descriptions: EN in `desc`, IT in `descIt` (edit them in the admin).
+- Product photos: put files in `public/images/products/` and set `/images/products/NAME.jpg` in the admin.
+- Legal pages: `data/legal.js` (templates with [PLACEHOLDERS], to be reviewed by a lawyer).
+
+## Testing MongoDB on Cloudflare
+
+1. Atlas: Database Access > create a user. Network Access > allow `0.0.0.0/0` (Workers have no fixed IP).
+   Use the standard `mongodb://host1,host2,host3/db?ssl=true&replicaSet=...&authSource=admin` string, not `mongodb+srv://`.
+2. Local: copy `.dev.vars.example` to `.dev.vars`, fill `MONGODB_URI` and `HEALTH_TOKEN`, run `npm run preview`.
+3. `curl -H "x-health-token: YOUR_TOKEN" http://localhost:8787/api/health` : expect `"ok": true` with connect, ping, write, read, delete.
+4. Online: `npx wrangler secret put MONGODB_URI` and `... HEALTH_TOKEN`, `npm run deploy`, repeat the curl on the workers.dev URL.
+5. Remove `HEALTH_TOKEN` when done (`npx wrangler secret delete HEALTH_TOKEN`): the endpoint then returns 404.

@@ -1,14 +1,12 @@
 'use client';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
 const IMG = '/images/hero.jpg';
 const SHADE = 'linear-gradient(180deg,rgba(35,30,12,.55),rgba(35,30,12,.15) 35%,rgba(35,30,12,.3))';
-const DURATION = 1500;
-const EASE = 'cubic-bezier(.65,0,.2,1)';
 
-// Resolves with the arch element of the next page (or null after 2.5 s).
+// Resolves with the arch of the next page (or null after 2.5 s).
 const findArch = () => new Promise((resolve) => {
   const t0 = performance.now();
   (function tick() {
@@ -17,44 +15,77 @@ const findArch = () => new Promise((resolve) => {
     requestAnimationFrame(tick);
   })();
 });
+// One requestAnimationFrame loop drives clip-path and transform together, so they can never drift apart.
+const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const tween = (ms, fn) => new Promise((done) => {
+  let t0;
+  const f = (now) => { t0 ??= now; const t = Math.min(1, (now - t0) / ms); fn(ease(t)); t < 1 ? requestAnimationFrame(f) : done(); };
+  requestAnimationFrame(f);
+});
 const frames = (n) => new Promise((r) => { let i = 0; (function f() { ++i >= n ? r() : requestAnimationFrame(f); })(); });
 
 // "Camera pull-back": the full-screen photo shrinks into the arch of the next page.
+// Only transform, clip-path and opacity change, so it stays smooth on phones.
 export default function DiscoverLink({ href, className, children }) {
   const router = useRouter();
-  useEffect(() => { router.prefetch(href); }, [router, href]);
+  const busy = useRef(false);
+  const preload = useRef(null);
+
+  useEffect(() => {
+    router.prefetch(href);
+    const img = new Image();
+    img.src = IMG;
+    img.decode?.().catch(() => {});
+    preload.current = img;
+    document.fonts?.load('400 100px "Cormorant Garamond"').catch(() => {}); // Story title font, so the layout does not shift later
+  }, [router, href]);
 
   async function onClick(e) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     e.preventDefault();
+    if (busy.current) return;
+    busy.current = true;
 
+    const html = document.documentElement;
     const vw = innerWidth, vh = innerHeight;
+    const ratio = (preload.current?.naturalWidth / preload.current?.naturalHeight) || 2.458;
+    const H0 = Math.max(vh, vw / ratio); // same crop as "background-size: cover"
+
     const ov = document.createElement('div');
     ov.setAttribute('aria-hidden', 'true');
-    ov.style.cssText = `position:fixed;top:0;left:0;width:${vw}px;height:${vh}px;z-index:1000;overflow:hidden;background:url(${IMG}) center/cover no-repeat`;
+    ov.style.cssText = `position:fixed;inset:0;z-index:1000;overflow:hidden;touch-action:none;will-change:clip-path;clip-path:inset(0px 0px 0px 0px round 0px 0px 0px 0px)`;
+    const pic = document.createElement('img');
+    pic.src = IMG; pic.alt = ''; pic.decoding = 'sync';
+    pic.style.cssText = `position:absolute;left:50%;top:50%;height:${H0}px;width:${H0 * ratio}px;max-width:none;transform-origin:center;will-change:transform;transform:translate(-50%,-50%)`;
     const shade = document.createElement('div');
     shade.style.cssText = `position:absolute;inset:0;background:${SHADE}`;
-    ov.appendChild(shade);
+    ov.append(pic, shade);
     document.body.appendChild(ov);
-    document.documentElement.dataset.enter = '1';
+    html.dataset.enter = '1';
+    html.style.overflow = 'hidden'; // no rubber-banding on iOS while it plays
 
     router.push(href);
     const arch = await findArch();
     if (arch) {
       scrollTo(0, 0);
+      await Promise.race([document.fonts?.ready, new Promise((r) => setTimeout(r, 500))]);
       await frames(2);
       const r = arch.getBoundingClientRect();
-      const rad = r.width / 2;
-      const opts = { duration: DURATION, easing: EASE, fill: 'forwards' };
-      shade.animate([{ opacity: 1 }, { opacity: 0 }], opts);
-      await ov.animate([
-        { top: '0px', left: '0px', width: vw + 'px', height: vh + 'px', borderRadius: '0px' },
-        { top: r.top + 'px', left: r.left + 'px', width: r.width + 'px', height: r.height + 'px', borderRadius: `${rad}px ${rad}px 0 0` },
-      ], opts).finished;
+      const rad = Math.min(r.width, r.height * 2) / 2;
+      const s = Math.max(r.height / H0, r.width / (H0 * ratio));
+      const dx = r.left + r.width / 2 - vw / 2, dy = r.top + r.height / 2 - vh / 2;
+      await tween(innerWidth < 960 ? 1300 : 1500, (p) => {
+        const rr = rad * p;
+        ov.style.clipPath = `inset(${r.top * p}px ${(vw - r.right) * p}px ${(vh - r.bottom) * p}px ${r.left * p}px round ${rr}px ${rr}px 0px 0px)`;
+        pic.style.transform = `translate(-50%,-50%) translate(${dx * p}px,${dy * p}px) scale(${1 + (s - 1) * p})`;
+        shade.style.opacity = 1 - p;
+      });
     }
     ov.remove();
-    setTimeout(() => { delete document.documentElement.dataset.enter; }, 2400);
+    html.style.overflow = '';
+    busy.current = false;
+    setTimeout(() => { delete html.dataset.enter; }, 2400);
   }
 
   return <Link href={href} className={className} onClick={onClick}>{children}</Link>;
