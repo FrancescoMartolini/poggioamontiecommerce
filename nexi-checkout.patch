@@ -1,0 +1,422 @@
+diff --git a/.dev.vars.example b/.dev.vars.example
+index 87d18e5..73bf142 100644
+--- a/.dev.vars.example
++++ b/.dev.vars.example
+@@ -14,3 +14,9 @@ ADMIN_PASSWORD=
+ SESSION_SECRET=
+ # MongoDB test endpoint (/api/health), remove after the test
+ HEALTH_TOKEN=
++
++# Nexi XPay (developer.nexigroup.com > XPay Italy). Sandbox by default, set NEXI_ENV=live for production
++NEXI_API_KEY=
++NEXI_ENV=test
++# Force a provider when both are configured: nexi | stripe
++PAYMENT_PROVIDER=
+diff --git a/.env.example b/.env.example
+index e6e842a..3e2abcd 100644
+--- a/.env.example
++++ b/.env.example
+@@ -14,3 +14,9 @@ ADMIN_PASSWORD=
+ SESSION_SECRET=
+ # MongoDB test endpoint (/api/health), remove after the test
+ HEALTH_TOKEN=
++
++# Nexi XPay (developer.nexigroup.com > XPay Italy). Sandbox by default, set NEXI_ENV=live for production
++NEXI_API_KEY=
++NEXI_ENV=test
++# Force a provider when both are configured: nexi | stripe
++PAYMENT_PROVIDER=
+diff --git a/README.md b/README.md
+index 6a79174..8bfc8e3 100644
+--- a/README.md
++++ b/README.md
+@@ -36,6 +36,18 @@ preview deploy before going live. Without MONGODB_URI the site runs on the sampl
+ Local test: `stripe listen --forward-to localhost:3000/api/webhooks/stripe` and use the test card 4242 4242 4242 4242.
+ Shipping: set `SHIPPING_FLAT_CENTS` for a flat fee, otherwise the farm confirms the cost after the order.
+ 
++## Checkout (Nexi XPay)
++
++If `NEXI_API_KEY` is set the checkout uses Nexi (Hosted Payment Page); otherwise Stripe. `PAYMENT_PROVIDER=nexi|stripe` forces one.
++
++1. In the Nexi back office (XPay) create an **API key** and copy it. This integration needs the new API-key XPay (Phoenix), not the old MAC-based "XPay Web".
++2. Local: put `NEXI_API_KEY` and `NEXI_ENV=test` in `.env.local` / `.dev.vars`. Use the sandbox key with sandbox test cards from the Nexi developer portal.
++3. Cloudflare: `npx wrangler secret put NEXI_API_KEY`, and set `NEXI_ENV=live` (a plain variable) only when you go to production with the production key.
++4. The customer fills in the delivery form on the cart page, is sent to Nexi's payment page and returns to `/checkout/success?order=…`. The success page never trusts the return URL: it asks Nexi for the real status. Nexi also calls `/api/webhooks/nexi`, which re-checks the order with Nexi before marking it paid.
++5. Shipping: `SHIPPING_FLAT_CENTS` (e.g. 900) is added to the Nexi amount; countries come from `SHIP_COUNTRIES`.
++
++Prices are always rebuilt on the server from the catalogue.
++
+ ## Admin, languages, legal
+ 
+ - `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs `MONGODB_URI`.
+diff --git a/app/api/checkout/route.js b/app/api/checkout/route.js
+index 760b23a..f0572c2 100644
+--- a/app/api/checkout/route.js
++++ b/app/api/checkout/route.js
+@@ -1,12 +1,22 @@
++import { cookies } from 'next/headers';
+ import { stripe } from '@/lib/stripe';
++import { createHpp } from '@/lib/nexi';
+ import { getProduct } from '@/lib/products';
+-import { createOrder } from '@/lib/orders';
++import { createOrder, setPaymentRef } from '@/lib/orders';
++import { provider, countries, A3 } from '@/lib/payments';
+ export const dynamic = 'force-dynamic';
+ const fail = (error, status) => Response.json({ error }, { status });
+ 
++function cleanCustomer(c = {}) {
++  const s = (k, n) => String(c[k] ?? '').trim().slice(0, n);
++  const o = { name: s('name', 100), email: s('email', 120), phone: s('phone', 30), street: s('street', 120), city: s('city', 60), zip: s('zip', 12), province: s('province', 3).toUpperCase(), country: s('country', 2).toUpperCase() };
++  const ok = o.name && /^\S+@\S+\.\S+$/.test(o.email) && o.phone && o.street && o.city && o.zip && countries().includes(o.country) && (!o.province || /^[A-Z]{2,3}$/.test(o.province));
++  return ok ? o : null;
++}
++
+ export async function POST(req) {
+-  const s = stripe();
+-  if (!s) return fail('Payments are not configured yet.', 503);
++  const prov = provider();
++  if (!prov) return fail('Payments are not configured yet.', 503);
+   let body;
+   try { body = await req.json(); } catch { return fail('Bad request.', 400); }
+ 
+@@ -20,28 +30,51 @@ export async function POST(req) {
+     items.push({ slug: p.slug, name: p.name, label: v.label, price: v.price, qty });
+   }
+   if (!items.length) return fail('Your cart is empty.', 400);
++  if (body.adult !== true) return fail('Please confirm that you are 18 or older.', 400);
+ 
+   const origin = process.env.SITE_URL || new URL(req.url).origin;
+-  const flat = Number(process.env.SHIPPING_FLAT_CENTS);
++  const flat = Number(process.env.SHIPPING_FLAT_CENTS) > 0 ? Number(process.env.SHIPPING_FLAT_CENTS) : 0;
+   try {
+-    const orderId = await createOrder(items);
+-    const session = await s.checkout.sessions.create({
+-      mode: 'payment',
+-      line_items: items.map((i) => ({ quantity: i.qty, price_data: { currency: 'eur', unit_amount: i.price, product_data: { name: `${i.name} – ${i.label}` } } })),
+-      shipping_address_collection: { allowed_countries: (process.env.SHIP_COUNTRIES || 'IT,DE,FR,AT,ES,NL,BE').split(',') },
+-      phone_number_collection: { enabled: true },
+-      ...(flat > 0 ? { shipping_options: [{ shipping_rate_data: { type: 'fixed_amount', display_name: 'Shipping', fixed_amount: { amount: flat, currency: 'eur' } } }] } : {}),
+-      custom_text: {
+-        ...(flat > 0 ? {} : { shipping_address: { message: 'The farm will confirm the shipping cost by WhatsApp or email.' } }),
+-        submit: { message: 'By paying you confirm that you are 18 or older.' },
+-      },
+-      metadata: { orderId: orderId || '' },
+-      success_url: `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+-      cancel_url: `${origin}/cart`,
+-    });
+-    return Response.json({ url: session.url });
++    return prov === 'nexi' ? await payWithNexi(body, items, origin, flat) : await payWithStripe(items, origin, flat);
+   } catch (e) {
+     console.error('checkout failed', e);
+     return fail('Could not start the payment. Please try again.', 502);
+   }
+ }
++
++async function payWithNexi(body, items, origin, flat) {
++  const c = cleanCustomer(body.customer);
++  if (!c) return fail('Please check your delivery details.', 400);
++  const lang = (await cookies()).get('lang')?.value === 'it' ? 'ita' : 'eng';
++  const total = items.reduce((a, i) => a + i.price * i.qty, 0) + flat;
++  const shipping = { name: c.name, address: { line1: c.street, city: c.city, postal_code: c.zip, state: c.province, country: c.country } };
++  // Order id doubles as Nexi orderId (max 27 chars; a Mongo id has 24).
++  const id = (await createOrder(items, { provider: 'nexi', email: c.email, phone: c.phone, shipping, total })) || crypto.randomUUID().replace(/-/g, '').slice(0, 24);
++  const addr = { name: c.name, street: c.street, city: c.city, postCode: c.zip, ...(c.province ? { province: c.province } : {}), country: A3[c.country] };
++  const r = await createHpp({
++    order: { orderId: id, amount: String(total), currency: 'EUR', description: 'Poggio a Monti online order', customerInfo: { cardHolderName: c.name, cardHolderEmail: c.email, billingAddress: addr, shippingAddress: addr } },
++    paymentSession: { actionType: 'PAY', amount: String(total), language: lang, captureType: 'IMPLICIT', resultUrl: `${origin}/checkout/success?order=${id}`, cancelUrl: `${origin}/cart?cancelled=1`, notificationUrl: `${origin}/api/webhooks/nexi` },
++  });
++  if (!r?.hostedPage) throw new Error('Nexi did not return a hostedPage');
++  await setPaymentRef(id, r.securityToken);
++  return Response.json({ url: r.hostedPage });
++}
++
++async function payWithStripe(items, origin, flat) {
++  const orderId = await createOrder(items, { provider: 'stripe' });
++  const session = await stripe().checkout.sessions.create({
++    mode: 'payment',
++    line_items: items.map((i) => ({ quantity: i.qty, price_data: { currency: 'eur', unit_amount: i.price, product_data: { name: `${i.name} – ${i.label}` } } })),
++    shipping_address_collection: { allowed_countries: countries() },
++    phone_number_collection: { enabled: true },
++    ...(flat > 0 ? { shipping_options: [{ shipping_rate_data: { type: 'fixed_amount', display_name: 'Shipping', fixed_amount: { amount: flat, currency: 'eur' } } }] } : {}),
++    custom_text: {
++      ...(flat > 0 ? {} : { shipping_address: { message: 'The farm will confirm the shipping cost by WhatsApp or email.' } }),
++      submit: { message: 'By paying you confirm that you are 18 or older.' },
++    },
++    metadata: { orderId: orderId || '' },
++    success_url: `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
++    cancel_url: `${origin}/cart`,
++  });
++  return Response.json({ url: session.url });
++}
+diff --git a/app/api/payments/route.js b/app/api/payments/route.js
+new file mode 100644
+index 0000000..d06b1fa
+--- /dev/null
++++ b/app/api/payments/route.js
+@@ -0,0 +1,3 @@
++import { provider, countries } from '@/lib/payments';
++export const dynamic = 'force-dynamic';
++export async function GET() { return Response.json({ provider: provider(), countries: countries() }); }
+diff --git a/app/api/webhooks/nexi/route.js b/app/api/webhooks/nexi/route.js
+new file mode 100644
+index 0000000..860f0ec
+--- /dev/null
++++ b/app/api/webhooks/nexi/route.js
+@@ -0,0 +1,19 @@
++import { getOrder, isPaid } from '@/lib/nexi';
++import { markPaidById } from '@/lib/orders';
++export const dynamic = 'force-dynamic';
++
++// Nexi pushes a JSON notification when the payment ends. We never trust its content:
++// we only read the order id and ask Nexi (with our API key) what really happened.
++export async function POST(req) {
++  let body;
++  try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
++  const orderId = String(body?.operation?.orderId || body?.orderId || body?.order?.orderId || '');
++  if (!/^[A-Za-z0-9]{1,27}$/.test(orderId)) { console.warn('nexi webhook without orderId', JSON.stringify(body).slice(0, 300)); return new Response('ok'); }
++  try {
++    if (isPaid(await getOrder(orderId))) await markPaidById(orderId);
++  } catch (e) {
++    console.error('nexi webhook check failed', e);
++    return new Response('retry', { status: 500 }); // Nexi will try again
++  }
++  return Response.json({ received: true });
++}
+diff --git a/app/cart/page.js b/app/cart/page.js
+index bf5ff1e..67edef4 100644
+--- a/app/cart/page.js
++++ b/app/cart/page.js
+@@ -1,18 +1,34 @@
+ 'use client';
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
+ import Link from 'next/link';
+ import { useCart } from '@/components/CartProvider';
+ import { useT } from '@/components/LangProvider';
+ import { eur } from '@/lib/format';
++const EMPTY = { name: '', email: '', phone: '', street: '', city: '', zip: '', province: '', country: 'IT' };
+ export default function Cart() {
+   const { items, setQty, subtotal } = useCart();
+-  const { t } = useT();
++  const { t, lang } = useT();
+   const [busy, setBusy] = useState(false);
+   const [err, setErr] = useState('');
++  const [cfg, setCfg] = useState({ provider: null, countries: ['IT'] });
++  const [c, setC] = useState(EMPTY);
++  const [adult, setAdult] = useState(false);
++  const [cancelled, setCancelled] = useState(false);
++  useEffect(() => {
++    fetch('/api/payments').then((r) => r.json()).then(setCfg).catch(() => {});
++    setCancelled(new URLSearchParams(location.search).get('cancelled') === '1');
++  }, []);
++  const nexi = cfg.provider === 'nexi';
++  const region = new Intl.DisplayNames([lang], { type: 'region' });
++  const field = (k, label, extra = {}) => (
++    <div className="fld"><label htmlFor={'f-' + k}>{label}</label>
++      <input id={'f-' + k} name={k} value={c[k]} onChange={(e) => setC({ ...c, [k]: e.target.value })} required={k !== 'province'} {...extra} /></div>
++  );
+   async function pay() {
++    if (!adult) { setErr(t('cart.adultErr')); return; }
+     setBusy(true); setErr('');
+     try {
+-      const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: items.map(({ slug, label, qty }) => ({ slug, label, qty })) }) });
++      const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: items.map(({ slug, label, qty }) => ({ slug, label, qty })), adult: true, customer: nexi ? c : undefined }) });
+       const d = await r.json();
+       if (!r.ok || !d.url) throw new Error(d.error || t('cart.err'));
+       location.href = d.url;
+@@ -22,22 +38,35 @@ export default function Cart() {
+     <section className="wrap">
+       <h1 className="serif big">{t('cart.title')}</h1>
+       <hr className="rule" />
++      {cancelled && <p role="status" className="price">{t('cart.cancelled')}</p>}
+       {items.length === 0 ? <p>{t('cart.empty')} <Link href="/shop" className="u">{t('cart.go')}</Link></p> : (
+         <div className="pg cart">
+-          <div>{items.map((i) => (
+-            <div className="line" key={i.slug + i.label}>
+-              <div className="ph pill thumb" />
+-              <div className="grow"><h3 className="serif">{i.name}</h3><div className="sm">{i.label} · {eur(i.price)} {t('cart.each')}</div></div>
+-              <div className="qty"><button aria-label="Decrease quantity" onClick={() => setQty(i, i.qty - 1)}>−</button><span>{i.qty}</span><button aria-label="Increase quantity" onClick={() => setQty(i, i.qty + 1)}>+</button></div>
+-              <div className="price">{eur(i.price * i.qty)}</div>
+-            </div>))}
++          <div>
++            {items.map((i) => (
++              <div className="line" key={i.slug + i.label}>
++                <div className="ph pill thumb" />
++                <div className="grow"><h3 className="serif">{i.name}</h3><div className="sm">{i.label} · {eur(i.price)} {t('cart.each')}</div></div>
++                <div className="qty"><button aria-label="Decrease quantity" onClick={() => setQty(i, i.qty - 1)}>−</button><span>{i.qty}</span><button aria-label="Increase quantity" onClick={() => setQty(i, i.qty + 1)}>+</button></div>
++                <div className="price">{eur(i.price * i.qty)}</div>
++              </div>))}
++            {nexi && (
++              <form id="ship" className="stack" style={{ marginTop: 40 }} onSubmit={(e) => { e.preventDefault(); pay(); }}>
++                <h2 className="serif">{t('cart.details')}</h2>
++                <div className="f2">{field('name', t('cart.name'), { autoComplete: 'name' })}{field('email', t('cart.email'), { type: 'email', autoComplete: 'email' })}</div>
++                <div className="f2">{field('phone', t('cart.phone'), { type: 'tel', autoComplete: 'tel' })}
++                  <div className="fld"><label htmlFor="f-country">{t('cart.country')}</label>
++                    <select id="f-country" value={c.country} onChange={(e) => setC({ ...c, country: e.target.value })}>{cfg.countries.map((k) => <option key={k} value={k}>{region.of(k)}</option>)}</select></div></div>
++                {field('street', t('cart.street'), { autoComplete: 'street-address' })}
++                <div className="f2">{field('city', t('cart.city'), { autoComplete: 'address-level2' })}{field('zip', t('cart.zip'), { autoComplete: 'postal-code' })}</div>
++                {field('province', t('cart.province'), { maxLength: 3 })}
++              </form>)}
+           </div>
+           <aside className="sum">
+             <h2 className="serif">{t('cart.summary')}</h2>
+             <div className="split"><span>{t('cart.subtotal')}</span><span className="price">{eur(subtotal)}</span></div>
+             <div className="split"><span>{t('cart.shipping')}</span><span className="sm">{t('cart.calc')}</span></div>
+-            <button className="btn full" disabled={busy} onClick={pay}>{busy ? t('cart.redirect') : t('cart.checkout')}</button>
+-            <p className="sm">{t('cart.age')}</p>
++            <label className="chk"><input type="checkbox" checked={adult} onChange={(e) => { setAdult(e.target.checked); setErr(''); }} /> {t('cart.adult')}</label>
++            <button className="btn full" disabled={busy} {...(nexi ? { type: 'submit', form: 'ship' } : { onClick: pay })}>{busy ? t('cart.redirect') : t('cart.checkout')}</button>
+             {err && <p className="sm" role="alert" style={{ color: '#8A2B1B' }}>{err}</p>}
+           </aside>
+         </div>
+diff --git a/app/checkout/success/page.js b/app/checkout/success/page.js
+index 58b351a..a4ff819 100644
+--- a/app/checkout/success/page.js
++++ b/app/checkout/success/page.js
+@@ -1,16 +1,28 @@
+ import Link from 'next/link';
+ import ClearCart from './ClearCart';
+ import { getT } from '@/lib/i18n';
++import { getOrder, isPaid } from '@/lib/nexi';
++import { markPaidById } from '@/lib/orders';
++export const dynamic = 'force-dynamic';
+ export const metadata = { title: 'Thank you – Poggio a’ Monti' };
+-export default async function Success() {
++
++export default async function Success({ searchParams }) {
++  const { order } = await searchParams;
+   const { t } = await getT();
++  let paid = true;
++  if (order) { // Nexi: the return page does not prove anything, so ask Nexi for the real outcome
++    paid = false;
++    if (/^[A-Za-z0-9]{1,27}$/.test(order)) {
++      try { if (isPaid(await getOrder(order))) { paid = true; await markPaidById(order); } } catch (e) { console.error('nexi check failed', e); }
++    }
++  }
+   return (
+     <section className="wrap">
+-      <ClearCart />
+-      <h1 className="serif big">{t('ok.title')}</h1>
++      {paid && <ClearCart />}
++      <h1 className="serif big">{t(paid ? 'ok.title' : 'ok.pt')}</h1>
+       <hr className="rule" />
+-      <p style={{ maxWidth: 560 }}>{t('ok.text')}</p>
+-      <Link href="/shop" className="btn">{t('ok.cont')}</Link>
++      <p style={{ maxWidth: 560 }}>{t(paid ? 'ok.text' : 'ok.ptext')}</p>
++      <Link href={paid ? '/shop' : '/cart'} className="btn">{t(paid ? 'ok.cont' : 'ok.back')}</Link>
+     </section>
+   );
+ }
+diff --git a/app/globals.css b/app/globals.css
+index 9adb7e4..44a8950 100644
+--- a/app/globals.css
++++ b/app/globals.css
+@@ -75,3 +75,5 @@ h3.serif{font-size:30px;margin-top:16px}h2.serif{font-size:40px;margin:0 0 16px}
+ .hero-c p{font-size:14px;max-width:340px;margin-bottom:24px}.hero-c .row{gap:12px;justify-content:center}.hb{padding:10px 24px;font-size:13px}
+ .voices button{font-size:14px;line-height:1.25;min-height:64px;padding:10px 6px}
+ }
++.fld select{min-height:48px;padding:0 14px;border:1px solid var(--olive);border-radius:12px;background:#F7F1E9;font:16px var(--sans);color:var(--ink)}
++.chk{display:flex;gap:12px;align-items:flex-start;margin:20px 0;font-size:14px;line-height:1.4;cursor:pointer}.chk input{width:22px;height:22px;flex:none;accent-color:var(--olive)}
+diff --git a/lib/dict.js b/lib/dict.js
+index a8d157d..9cb9db9 100644
+--- a/lib/dict.js
++++ b/lib/dict.js
+@@ -18,6 +18,11 @@ export const D = {
+   'cart.title': ['Your cart', 'Il tuo carrello'], 'cart.empty': ['Your cart is empty.', 'Il carrello è vuoto.'], 'cart.go': ['Go to the shop', 'Vai al negozio'], 'cart.summary': ['Order summary', 'Riepilogo ordine'],
+   'cart.subtotal': ['Subtotal', 'Subtotale'], 'cart.shipping': ['Shipping', 'Spedizione'], 'cart.calc': ['calculated for your order', 'calcolata sul tuo ordine'], 'cart.checkout': ['Proceed to checkout', 'Procedi al pagamento'],
+   'cart.redirect': ['Redirecting…', 'Reindirizzamento…'], 'cart.age': ['By continuing you confirm that you are 18 or older.', 'Continuando confermi di avere almeno 18 anni.'], 'cart.each': ['each', 'cad.'], 'cart.err': ['Something went wrong.', 'Qualcosa è andato storto.'],
++  'cart.details': ['Delivery details', 'Dati di consegna'], 'cart.name': ['Full name', 'Nome e cognome'], 'cart.email': ['Email', 'Email'], 'cart.phone': ['Phone / WhatsApp', 'Telefono / WhatsApp'],
++  'cart.street': ['Address', 'Indirizzo'], 'cart.city': ['City', 'Città'], 'cart.zip': ['Postal code', 'CAP'], 'cart.province': ['Province (e.g. FI)', 'Provincia (es. FI)'], 'cart.country': ['Country', 'Paese'],
++  'cart.adult': ['I confirm that I am 18 years or older.', 'Confermo di avere almeno 18 anni.'], 'cart.adultErr': ['Please confirm that you are 18 or older.', 'Conferma di avere almeno 18 anni.'],
++  'cart.cancelled': ['Payment cancelled. Your cart is still here.', 'Pagamento annullato. Il carrello è ancora qui.'],
++  'ok.pt': ['We could not confirm your payment yet', 'Non abbiamo ancora potuto confermare il pagamento'], 'ok.ptext': ['If you were charged you will receive a confirmation by email. Otherwise go back to your cart and try again.', 'Se ti è stato addebitato l’importo riceverai una conferma via email. Altrimenti torna al carrello e riprova.'], 'ok.back': ['Back to the cart', 'Torna al carrello'],
+   'ok.title': ['Thank you!', 'Grazie!'], 'ok.text': ['Your payment was received. You will get a confirmation by email, and we will contact you if we need anything for the delivery.', 'Il pagamento è stato ricevuto. Riceverai una conferma via email e ti contatteremo se ci serve qualcosa per la consegna.'], 'ok.cont': ['Continue shopping', 'Continua gli acquisti'],
+   'act.title': ['Activities', 'Attività'], 'act.sub': ['Tastings, farm visits and lunch in the Chianti hills.', 'Degustazioni, visite in azienda e pranzi sulle colline del Chianti.'],
+   'act.t1': ['Oil mill visit and olive oil tasting', 'Visita al frantoio e degustazione d’olio'], 'act.d1': ['Visit the working oil mill and taste up to twelve oils, from our blends to the single-varietal and flavoured oils. Celiac and vegan guests are welcome.', 'Visitate il frantoio in funzione e assaggiate fino a dodici oli, dalle nostre miscele agli oli monovarietali e aromatizzati. Accogliamo volentieri ospiti celiaci e vegani.'],
+diff --git a/lib/nexi.js b/lib/nexi.js
+new file mode 100644
+index 0000000..170756a
+--- /dev/null
++++ b/lib/nexi.js
+@@ -0,0 +1,25 @@
++// Nexi XPay (Phoenix API, API-key). Hosted Payment Page flow: POST /orders/hpp, then GET /orders/{id}.
++// Sandbox is the default; set NEXI_ENV=live for production. NEXI_BASE_URL overrides both (used for tests).
++const base = () => process.env.NEXI_BASE_URL || (process.env.NEXI_ENV === 'live'
++  ? 'https://xpay.nexigroup.com/api/phoenix-0.0/psp/api/v1'
++  : 'https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v1');
++
++async function call(path, init = {}) {
++  const res = await fetch(base() + path, {
++    ...init,
++    headers: { 'Content-Type': 'application/json', 'X-API-KEY': process.env.NEXI_API_KEY, 'Correlation-Id': crypto.randomUUID() },
++  });
++  const text = await res.text();
++  let data = null;
++  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
++  if (!res.ok) { const e = new Error(`Nexi ${res.status}: ${JSON.stringify(data).slice(0, 300)}`); e.status = res.status; throw e; }
++  return data;
++}
++export const createHpp = (body) => call('/orders/hpp', { method: 'POST', body: JSON.stringify(body) });
++export const getOrder = (orderId) => call('/orders/' + encodeURIComponent(orderId));
++// Paid = the captured amount covers the order amount (we ask for IMPLICIT capture, i.e. automatic).
++export function isPaid(status) {
++  const o = status?.orderStatus?.order;
++  const total = Number(o?.amount || 0), captured = Number(o?.capturedAmount || 0);
++  return total > 0 && captured >= total;
++}
+diff --git a/lib/orders.js b/lib/orders.js
+index 946848d..175a847 100644
+--- a/lib/orders.js
++++ b/lib/orders.js
+@@ -5,14 +5,14 @@ const connect = () => (cache.p ||= mongoose.connect(process.env.MONGODB_URI));
+ const Order = () => mongoose.models.Order || mongoose.model('Order', new mongoose.Schema({
+   items: [{ slug: String, name: String, label: String, price: Number, qty: Number }],
+   total: Number, status: { type: String, default: 'pending' },
+-  sessionId: String, email: String, phone: String, shipping: Object,
++  sessionId: String, email: String, phone: String, shipping: Object, provider: String, paymentRef: String,
+ }, { timestamps: true }));
+ 
+ // Orders are stored only when MONGODB_URI is set; otherwise payments still work, Stripe keeps the record.
+-export async function createOrder(items) {
++export async function createOrder(items, extra = {}) {
+   if (!process.env.MONGODB_URI) return null;
+   await connect();
+-  const o = await Order().create({ items, total: items.reduce((a, i) => a + i.price * i.qty, 0) });
++  const o = await Order().create({ items, total: items.reduce((a, i) => a + i.price * i.qty, 0), ...extra });
+   return String(o._id);
+ }
+ export async function markPaid(orderId, s) {
+@@ -33,3 +33,16 @@ export async function setOrderStatus(id, status) {
+   await connect();
+   await Order().findByIdAndUpdate(id, { status });
+ }
++
++const OID = /^[a-f0-9]{24}$/i;
++export async function setPaymentRef(id, ref) {
++  if (!process.env.MONGODB_URI || !OID.test(id)) return;
++  await connect();
++  await Order().findByIdAndUpdate(id, { paymentRef: ref });
++}
++// Idempotent: only a pending order becomes paid, so the webhook and the return page can both call it.
++export async function markPaidById(id) {
++  if (!process.env.MONGODB_URI || !OID.test(id)) return false;
++  await connect();
++  return (await Order().updateOne({ _id: id, status: 'pending' }, { status: 'paid' })).modifiedCount > 0;
++}
+diff --git a/lib/payments.js b/lib/payments.js
+new file mode 100644
+index 0000000..c2950be
+--- /dev/null
++++ b/lib/payments.js
+@@ -0,0 +1,11 @@
++// ISO 3166-1 alpha-2 (shop form) -> alpha-3 (Nexi)
++export const A3 = { IT: 'ITA', DE: 'DEU', FR: 'FRA', AT: 'AUT', ES: 'ESP', NL: 'NLD', BE: 'BEL', PT: 'PRT', IE: 'IRL', LU: 'LUX', FI: 'FIN', GR: 'GRC', DK: 'DNK', SE: 'SWE', CH: 'CHE', GB: 'GBR' };
++export const countries = () => (process.env.SHIP_COUNTRIES || 'IT,DE,FR,AT,ES,NL,BE').split(',').map((s) => s.trim().toUpperCase()).filter((c) => A3[c]);
++// PAYMENT_PROVIDER=nexi|stripe forces one; otherwise Nexi when NEXI_API_KEY is set, else Stripe, else none.
++export function provider() {
++  const want = (process.env.PAYMENT_PROVIDER || '').toLowerCase();
++  const nexi = !!process.env.NEXI_API_KEY, stripe = !!process.env.STRIPE_SECRET_KEY;
++  if (want === 'stripe' && stripe) return 'stripe';
++  if (want === 'nexi' && nexi) return 'nexi';
++  return nexi ? 'nexi' : stripe ? 'stripe' : null;
++}

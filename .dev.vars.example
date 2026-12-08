@@ -14,3 +14,9 @@ ADMIN_PASSWORD=
 SESSION_SECRET=
 # MongoDB test endpoint (/api/health), remove after the test
 HEALTH_TOKEN=
+
+# Nexi XPay (developer.nexigroup.com > XPay Italy). Sandbox by default, set NEXI_ENV=live for production
+NEXI_API_KEY=
+NEXI_ENV=test
+# Force a provider when both are configured: nexi | stripe
+PAYMENT_PROVIDER=

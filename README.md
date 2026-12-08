@@ -36,6 +36,18 @@ preview deploy before going live. Without MONGODB_URI the site runs on the sampl
 Local test: `stripe listen --forward-to localhost:3000/api/webhooks/stripe` and use the test card 4242 4242 4242 4242.
 Shipping: set `SHIPPING_FLAT_CENTS` for a flat fee, otherwise the farm confirms the cost after the order.
 
+## Checkout (Nexi XPay)
+
+If `NEXI_API_KEY` is set the checkout uses Nexi (Hosted Payment Page); otherwise Stripe. `PAYMENT_PROVIDER=nexi|stripe` forces one.
+
+1. In the Nexi back office (XPay) create an **API key** and copy it. This integration needs the new API-key XPay (Phoenix), not the old MAC-based "XPay Web".
+2. Local: put `NEXI_API_KEY` and `NEXI_ENV=test` in `.env.local` / `.dev.vars`. Use the sandbox key with sandbox test cards from the Nexi developer portal.
+3. Cloudflare: `npx wrangler secret put NEXI_API_KEY`, and set `NEXI_ENV=live` (a plain variable) only when you go to production with the production key.
+4. The customer fills in the delivery form on the cart page, is sent to Nexi's payment page and returns to `/checkout/success?order=…`. The success page never trusts the return URL: it asks Nexi for the real status. Nexi also calls `/api/webhooks/nexi`, which re-checks the order with Nexi before marking it paid.
+5. Shipping: `SHIPPING_FLAT_CENTS` (e.g. 900) is added to the Nexi amount; countries come from `SHIP_COUNTRIES`.
+
+Prices are always rebuilt on the server from the catalogue.
+
 ## Admin, languages, legal
 
 - `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs `MONGODB_URI`.
