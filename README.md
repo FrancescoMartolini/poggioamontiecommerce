@@ -1,33 +1,47 @@
 # Poggio a’ Monti
 
-Next.js 16 (App Router) + MongoDB (Mongoose).
+Next.js 16 (App Router) on Cloudflare Workers (OpenNext) + Cloudflare D1.
 
     npm install
-    npm run dev          # works right away on the sample data in data/products.mjs
+    npm run db:migrate:local   # creates the tables in the local D1 (.wrangler/state)
+    npm run db:seed:local      # loads the catalogue from data/products.mjs
+    npm run dev
 
-With MongoDB: copy `.env.example` to `.env.local`, set `MONGODB_URI`, then `npm run seed`.
+Without the D1 binding (e.g. outside the Workers tooling) the site runs read-only on the sample data in `data/products.mjs`.
 
 Done: home, story, shop (filters), product page (size picker), cart (saved in the browser), activities, contacts, `GET /api/products`.
 Next: checkout with Stripe (prices re-checked on the server), orders, emails, admin, IT/EN.
 
 ## Deploy on Cloudflare (Workers, via OpenNext)
 
-    npm run preview     # build + run locally in the Workers runtime (put MONGODB_URI in .dev.vars)
+    npm run preview     # build + run locally in the Workers runtime (secrets in .dev.vars)
     npm run deploy      # build + publish (first time: `npx wrangler login`)
 
 Automatic deploys: `.github/workflows/deploy.yml` publishes on every push to `main`.
 Add the repo secrets `CLOUDFLARE_API_TOKEN` (template "Edit Cloudflare Workers") and `CLOUDFLARE_ACCOUNT_ID`.
-Set the database secret once: `npx wrangler secret put MONGODB_URI`.
 Alternative without GitHub Actions: Cloudflare dashboard > Workers Builds, build command
 `npx opennextjs-cloudflare build`, deploy command `npx wrangler deploy`.
 
-Note: the MongoDB driver is not officially supported on Workers. Test with your Atlas URI on a
-preview deploy before going live. Without MONGODB_URI the site runs on the sample data.
+## Database (Cloudflare D1)
+
+One-time setup:
+
+    npx wrangler d1 create poggioamonti     # paste the printed database_id into wrangler.jsonc
+    npm run db:migrate                      # creates the tables (migrations/*.sql)
+    npm run db:seed                         # loads the catalogue
+
+- Schema changes: add a new file `migrations/0002_....sql` and run `npm run db:migrate` (and `:local`).
+- `db:seed` only adds products that are not there yet, so admin edits (prices, stock, photos) are kept.
+  To replace them with the values in `data/products.mjs`: `node scripts/seed.mjs --overwrite` then
+  `npx wrangler d1 execute poggioamonti --remote --file=.wrangler/seed.sql`.
+- Look at the data: `npx wrangler d1 execute poggioamonti --remote --command "SELECT id, status, total, created_at FROM orders ORDER BY created_at DESC LIMIT 20"`.
+- Backups: D1 Time Travel restores to any minute of the last 30 days (`npx wrangler d1 time-travel`);
+  `npx wrangler d1 export poggioamonti --remote --output=backup.sql` for a file copy.
 
 ## Checkout (Stripe)
 
 `/api/checkout` rebuilds the order from the catalogue (prices from the browser are ignored) and redirects to Stripe Checkout.
-`/api/webhooks/stripe` marks the order as paid in MongoDB. In the Stripe dashboard add a webhook for
+`/api/webhooks/stripe` marks the order as paid in D1. In the Stripe dashboard add a webhook for
 `checkout.session.completed` pointing to `https://YOUR-DOMAIN/api/webhooks/stripe`, then:
 
     npx wrangler secret put STRIPE_SECRET_KEY
@@ -50,16 +64,14 @@ Prices are always rebuilt on the server from the catalogue.
 
 ## Admin, languages, legal
 
-- `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs `MONGODB_URI`.
+- `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs the D1 database.
 - Languages: EN/IT, chosen with the EN/IT button (cookie `lang`). UI texts live in `lib/dict.js`. Product descriptions: EN in `desc`, IT in `descIt` (edit them in the admin).
 - Product photos: put files in `public/images/products/` and set `/images/products/NAME.jpg` in the admin.
 - Legal pages: `data/legal.js` (templates with [PLACEHOLDERS], to be reviewed by a lawyer).
 
-## Testing MongoDB on Cloudflare
+## Checking the database on Cloudflare
 
-1. Atlas: Database Access > create a user. Network Access > allow `0.0.0.0/0` (Workers have no fixed IP).
-   Use the standard `mongodb://host1,host2,host3/db?ssl=true&replicaSet=...&authSource=admin` string, not `mongodb+srv://`.
-2. Local: copy `.dev.vars.example` to `.dev.vars`, fill `MONGODB_URI` and `HEALTH_TOKEN`, run `npm run preview`.
-3. `curl -H "x-health-token: YOUR_TOKEN" http://localhost:8787/api/health` : expect `"ok": true` with connect, ping, write, read, delete.
-4. Online: `npx wrangler secret put MONGODB_URI` and `... HEALTH_TOKEN`, `npm run deploy`, repeat the curl on the workers.dev URL.
-5. Remove `HEALTH_TOKEN` when done (`npx wrangler secret delete HEALTH_TOKEN`): the endpoint then returns 404.
+1. Local: copy `.dev.vars.example` to `.dev.vars`, set `HEALTH_TOKEN`, run `npm run preview`.
+2. `curl -H "x-health-token: YOUR_TOKEN" http://localhost:8787/api/health` : expect `"ok": true` with select, products, orders.
+3. Online: `npx wrangler secret put HEALTH_TOKEN`, `npm run deploy`, repeat the curl on the workers.dev URL.
+4. Remove `HEALTH_TOKEN` when done (`npx wrangler secret delete HEALTH_TOKEN`): the endpoint then returns 404.

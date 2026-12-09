@@ -8,7 +8,7 @@ export default async function EditProduct({ params, searchParams }) {
   await requireAdmin();
   const { slug } = await params;
   const { saved, e } = await searchParams;
-  const p = dbConfigured() && (await getProduct(slug));
+  const p = (await dbConfigured()) && (await getProduct(slug));
   if (!p) notFound();
   const F = ({ id, label, ...rest }) => <div className="fld"><label htmlFor={id}>{label}</label><input id={id} name={id} {...rest} /></div>;
   return (
