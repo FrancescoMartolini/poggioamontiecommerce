@@ -24,6 +24,8 @@ export default async function EditProduct({ params, searchParams }) {
         <F id="image" label="Photo (e.g. /images/products/oro.jpg)" defaultValue={p.image || ''} />
         <div className="fld"><label htmlFor="desc">Description (EN)</label><textarea id="desc" name="desc" rows="4" defaultValue={p.desc} /></div>
         <div className="fld"><label htmlFor="descIt">Description (IT)</label><textarea id="descIt" name="descIt" rows="4" defaultValue={p.descIt || ''} /></div>
+        <label className="chk"><input type="checkbox" name="isNew" defaultChecked={!!p.isNew} /> Mark as “New” (badge in the shop)</label>
+        <div className="f2"><F id="rating" label="Average rating (0–5)" defaultValue={p.reviews ? p.rating : ''} inputMode="decimal" /><F id="reviews" label="Number of reviews" defaultValue={p.reviews || 0} inputMode="numeric" /></div>
         {p.variants.map((v, i) => (
           <div className="f2" key={v.label}><F id={`price_${i}`} label={`${v.label} – price (€)`} defaultValue={(v.price / 100).toFixed(2)} inputMode="decimal" /><F id={`stock_${i}`} label="Stock" defaultValue={v.stock} inputMode="numeric" /></div>))}
         <button className="btn" type="submit">Save</button>

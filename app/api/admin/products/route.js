@@ -14,6 +14,9 @@ export async function POST(req) {
     const stock = parseInt(text(f, `stock_${i}`, 6), 10);
     return { label: v.label, price: price > 0 ? price : v.price, stock: stock >= 0 ? stock : v.stock };
   });
-  await updateProduct(slug, { name: text(f, 'name', 120), sub: text(f, 'sub', 200), desc: text(f, 'desc', 2000), descIt: text(f, 'descIt', 2000), image, variants });
+  // Customer feedback: average 0-5 and number of reviews. Stars are shown only when there is at least one review.
+  const reviews = Math.max(0, Math.min(100000, parseInt(text(f, 'reviews', 7), 10) || 0));
+  const rating = reviews ? Math.max(0, Math.min(5, Math.round((parseFloat(text(f, 'rating', 5).replace(',', '.')) || 0) * 10) / 10)) : 0;
+  await updateProduct(slug, { name: text(f, 'name', 120), sub: text(f, 'sub', 200), desc: text(f, 'desc', 2000), descIt: text(f, 'descIt', 2000), image, variants, isNew: f.get('isNew') === 'on', rating, reviews });
   return back(`/admin/products/${slug}?saved=1`);
 }
