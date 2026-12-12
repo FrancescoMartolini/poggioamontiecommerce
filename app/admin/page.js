@@ -31,7 +31,7 @@ export default async function Admin() {
                   <form key={s} method="post" action="/api/admin/orders"><input type="hidden" name="id" value={o.id} /><input type="hidden" name="status" value={s} /><button className="bo sm">Mark {s}</button></form>))}</td>
               </tr>);
           })}</tbody></table></div>
-      <h2 className="serif" style={{ marginTop: 48 }}>Products</h2>
+      <div className="head" style={{ marginTop: 48 }}><h2 className="serif">Products</h2>{db && <Link href="/admin/products/new" className="btn">+ Add product</Link>}</div>
       <div className="tblw"><table className="tbl">
         <thead><tr><th>Name</th><th>Category</th><th>Prices</th><th>Photo</th><th /></tr></thead>
         <tbody>{products.map((p) => (
