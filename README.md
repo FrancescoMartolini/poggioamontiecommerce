@@ -62,6 +62,11 @@ If `NEXI_API_KEY` is set the checkout uses Nexi (Hosted Payment Page); otherwise
 
 Prices are always rebuilt on the server from the catalogue.
 
+## Customer feedback and Google reviews
+
+- **Stars and "New" badge** in the shop: set them per product in the admin ("Mark as New", average rating 0-5, number of reviews). Stars show only when there is at least one review. They need migration `0002_feedback.sql`: run `npm run db:migrate` (remote) once.
+- **Google reviews** on the Contacts page: the button always works (`GOOGLE_REVIEWS_URL` changes its link). To also show the average and up to 3 quotes set the secret `GOOGLE_PLACES_API_KEY` (Places API New) and `GOOGLE_PLACE_ID`.
+
 ## Admin, languages, legal
 
 - `/admin`: set `ADMIN_PASSWORD` and `SESSION_SECRET` (a long random string). Orders (mark paid / shipped) and products (price, stock, photo, descriptions). Needs the D1 database.

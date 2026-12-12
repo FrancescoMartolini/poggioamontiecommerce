@@ -7,6 +7,6 @@
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "poggioamontiecommerce" }],
   // Create once with `npx wrangler d1 create poggioamonti` and paste the database_id it prints.
-  "d1_databases": [{ "binding": "DB", "database_name": "poggioamonti", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "poggioamonti", "database_id": "304355ef-e111-4922-b017-ec9c51b3a665", "migrations_dir": "migrations" }],
   "observability": { "enabled": true }
 }
