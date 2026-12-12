@@ -1,5 +1,4 @@
-# Local secrets for `npm run preview` (never commit)
-MONGODB_URI=
+# Local secrets for `npm run preview` (never commit). The database is the D1 binding in wrangler.jsonc.
 
 # Stripe (Dashboard > Developers)
 STRIPE_SECRET_KEY=
@@ -12,7 +11,7 @@ SHIP_COUNTRIES=IT,DE,FR,AT,ES,NL,BE
 # Admin area (/admin)
 ADMIN_PASSWORD=
 SESSION_SECRET=
-# MongoDB test endpoint (/api/health), remove after the test
+# D1 test endpoint (/api/health), remove after the test
 HEALTH_TOKEN=
 
 # Nexi XPay (developer.nexigroup.com > XPay Italy). Sandbox by default, set NEXI_ENV=live for production

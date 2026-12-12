@@ -6,13 +6,15 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "seed": "node --env-file=.env.local scripts/seed.mjs",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "cf:build": "opennextjs-cloudflare build"
+    "cf:build": "opennextjs-cloudflare build",
+    "db:migrate": "wrangler d1 migrations apply poggioamonti --remote",
+    "db:migrate:local": "wrangler d1 migrations apply poggioamonti --local",
+    "db:seed": "node scripts/seed.mjs && wrangler d1 execute poggioamonti --remote --file=.wrangler/seed.sql",
+    "db:seed:local": "node scripts/seed.mjs && wrangler d1 execute poggioamonti --local --file=.wrangler/seed.sql"
   },
   "dependencies": {
-    "mongoose": "8.7.2",
     "next": "^16.4.5",
     "react": "18.3.1",
     "react-dom": "18.3.1",
